@@ -35,10 +35,11 @@ This is a hypothetical scenario. No real student data is in this repo.
 - **Pipeline identity for CI/CD:** an identity in Entra ID that GitHub Actions logs in as, using short-lived OIDC tokens instead of a stored password, with access to one resource group only. It lives in `bootstrap/` along with the resource group itself.
 - **CI: pull request checks (GitHub Actions):** every pull request into `main` runs fmt, init, validate, and plan, logged in as the pipeline identity with no password. Green on its first real PR (Nov 13).
 - **CD: apply and destroy from GitHub (GitHub Actions):** two manual workflows on `main` build the full stack and tear it down, logged in as the same pipeline identity. Applied 17 and destroyed 17 on their first runs (Nov 16).
-- **Custom role for the pipeline (least privilege):** Contributor is gone. The pipeline runs on a custom role with 41 explicit actions, built by reading the 403 errors from the apply workflow. The full stack applies and destroys from GitHub with only this role (Nov 23).
+- **Custom role for the pipeline (least privilege):** Contributor is gone. The pipeline runs on a custom role with 41 explicit actions, built by reading the 403 errors from the apply workflow. The full stack applies and destroys from GitHub with only this role (Nov 23). Now 48 actions after Log Analytics (Dec 1).
+- **Access logging for student records (Log Analytics):** a Log Analytics workspace with a 0.1 GB/day ingestion cap, and a diagnostic setting that sends the records storage account's blob read, write, and delete logs to it. Logs from the records account landed and returned rows in the workspace (Dec 1).
 
 ## Roadmap (planned, not built yet)
-- **Monitoring:** access logs from the records storage go to Log Analytics, with a query that shows who touched student records.
+- **KQL query for student-records access:** a saved query in the repo that answers how the records account was accessed and by what method. The logging it runs on is built (see [Logging](#logging-log-analytics--diagnostic-settings)).
 - **Site-to-site VPN for the two studios:** a VPN gateway in the hub, one connection per studio.
 - **Azure Firewall Basic with route tables:** studio traffic to student records is forced through one rule set and one log before it reaches the records spoke.
 
@@ -199,7 +200,9 @@ Two manual workflows run from the Actions tab (**Run workflow**, `main` branch):
 - **terraform-apply** (`.github/workflows/terraform-apply.yml`): `init` → `plan` saved to a file (`tfplan`) → `apply` that saved plan.
 - **terraform-destroy** (`.github/workflows/terraform-destroy.yml`): `init` → `plan -destroy` saved to `tfplan` → `apply` that saved plan.
 
-Both log in with OIDC through the main-branch federated credential. OIDC is the login, the service principal is the identity, and its custom role on `rg-networking-dev-southcentralus` decides what it can touch. The resource group is managed in `bootstrap/` and only looked up here, which is why the plan shows 17 resources, not 18.
+Both log in with OIDC through the main-branch federated credential. OIDC is the login, the service principal is the identity, and its custom role on `rg-networking-dev-southcentralus` decides what it can touch. The resource group is managed in `bootstrap/` and only looked up here, which is why a full plan shows 19 resources, not 20.
+
+The apply workflow always builds from `main`. Code on a branch isn't deployed until it's merged, even if the run is started from that branch.
 
 Saving the plan to a file and applying that file means the apply does exactly what the plan showed, and the full plan stays in the run log. The `-destroy` flag on the plan step is what makes a run tear down instead of build; the apply step just carries out the saved plan.
 
@@ -221,7 +224,7 @@ Cost: the stack was up about 15 minutes, pennies. The VPN gateway and firewall s
 ### Custom role for the pipeline (least privilege)
 `bootstrap/custom-role.tf` replaces Contributor on the resource group with a custom role and gives it to the pipeline.
 
-- **Role definition** (`azurerm_role_definition.pipeline_deployer`): what the role allows. Named `tf-pipeline-deployer`, 41 explicit actions, no wildcards, and assignable only on `rg-networking-dev-southcentralus`.
+- **Role definition** (`azurerm_role_definition.pipeline_deployer`): what the role allows. Named `tf-pipeline-deployer`, 48 explicit actions (41 on Nov 23, 7 added for Log Analytics on Dec 1), no wildcards, and assignable only on `rg-networking-dev-southcentralus`.
 - **Role assignment** (`azurerm_role_assignment.pipeline_deployer`): who gets it and where. The pipeline's service principal, on that one resource group.
 
 The definition is what, the assignment is who and where. Permissions add up: while Contributor was still assigned, the custom role changed nothing, so Contributor came off in the same apply that added the custom role.
@@ -238,6 +241,7 @@ The pattern: anything that attaches to something else needs permission on the th
 | Private endpoint → storage account | `storageAccounts/PrivateEndpointConnectionsApproval/action` |
 | Private endpoint → DNS zone | `privateEndpoints/privateDnsZoneGroups/write`, `privateDnsZones/join/action` |
 | Peering → remote VNet | `virtualNetworks/peer/action` |
+| Diagnostic setting → Log Analytics workspace | `OperationalInsights/workspaces/sharedKeys/action` |
 
 The rest came from the azurerm provider checking resources after it creates them (`listKeys`, `blobServices/read`, `fileServices/read`, `privateDnsZones/SOA/read`).
 
@@ -265,6 +269,32 @@ What broke:
 
 Cost: role definitions and assignments are free. Each failed run left part of the stack deployed until the destroy, which cost pennies.
 
+### Logging: Log Analytics + diagnostic settings
+`log-analytics.tf` creates two things:
+
+- **Log Analytics workspace** (`log-networking-dev-southcentralus`): PerGB2018 (pay per GB), 30-day retention, and `daily_quota_gb = 0.1`. Without the cap, ingestion is unlimited.
+- **Diagnostic setting** (`diag-record-blob`): sends StorageRead, StorageWrite, and StorageDelete logs from the records storage account to the workspace. It targets the account's **blob service** (`<account id>/blobServices/default`), not the account itself. The account level only offers metrics, not access logs. The setting lives on the source of the logs, so in the portal it's under the storage account, not the workspace.
+
+**Why:** the school has to be able to show who accessed student records and how. Every read, write, and delete on the records blob service is recorded, including the method used (`AuthenticationType`).
+
+**Pipeline permissions:** I kept the custom role and predicted the new actions from the docs instead of switching to the built-in Log Analytics Contributor, which also grants things the pipeline doesn't need, like reading storage account keys. 6 predicted actions (workspace and diagnostic setting read/write/delete) plus 1 linked action named by a 403 got the apply green on the second run.
+
+Verified (Dec 1):
+- `StorageBlobLogs | take 10` in the workspace returned real rows from the records account (`ListContainers`, `GetContainerProperties`, `GetBlobServiceProperties`) about 10 minutes after I opened the account in the portal.
+- Portal: the records account's blob service shows `diag-record-blob` sending to the workspace.
+- Destroy workflow: 19 destroyed, `terraform state list` empty.
+
+Not verified yet:
+- The daily cap in the portal (it's set in code and the apply succeeded).
+- A saved KQL query (planned).
+
+What broke:
+- The apply workflow went green but built only the old 17 resources. It builds from `main`, and my new code was still on a branch. A green check only proves the run succeeded, not which code it ran. Fix: check the `Plan:` line before trusting green.
+- `LinkedAuthorizationFailed`: the pipeline could write the diagnostic setting but lacked `workspaces/sharedKeys/action` on the workspace it links to. Fix: added it to the custom role, applied bootstrap, waited 10 minutes, re-ran.
+- I swapped the label and the Azure name in the workspace block. References use the label (`azurerm_log_analytics_workspace.records.id`); `name =` is only for Azure.
+
+Cost: logs from a few portal clicks are kilobytes, so a session costs pennies at most. The 0.1 GB/day cap means it can't run away. Destroyed every session.
+
 ## File layout
 - `main.tf`: resource group lookup (data source); the resource group itself is created in `bootstrap/`
 - `vnet.tf`: the VNet list and studio address prefixes (`locals`) and the module call
@@ -273,6 +303,7 @@ Cost: role definitions and assignments are free. Each failed run left part of th
 - `storage.tf`: records storage account
 - `private-endpoint.tf`: records private endpoint, blob private DNS zone, and its VNet links
 - `videos-storage.tf`: videos storage account and its private container
+- `log-analytics.tf`: Log Analytics workspace (daily cap) and the records blob diagnostic setting
 - `modules/network/`: the module (variables, VNet and subnet resources, outputs)
 - `bootstrap/`: the separate stack, applied by hand and never destroyed: remote-state storage, the resource group, the pipeline identity with its role assignments, the pipeline's custom role (`custom-role.tf`), and my user's state access
 - `.github/workflows/terraform.yml`: the pull request check workflow
@@ -298,8 +329,8 @@ Prerequisites: Terraform (from HashiCorp's website), Azure CLI, an active Azure 
 1. **Bootstrap first (once):** `cd bootstrap`, then `terraform init` and `terraform apply`. This creates the remote-state storage, the resource group, the pipeline identity with its custom role, and your own Storage Blob Data Contributor role on the state account. Bootstrap keeps local state (ignored by git) and is never destroyed. Then `cd ..` for the main stack.
 2. `terraform init`: downloads the Azure provider and the module, and connects to remote state using your Entra login (not the storage key). Run once after cloning. If the backend block changes, run `terraform init -reconfigure`. A new role can take a few minutes to take effect, so a 403 right after bootstrap usually means wait and retry.
 3. `terraform validate`: checks the configuration for syntax and internal errors. It doesn't contact Azure.
-4. `terraform plan`: shows what Terraform will create, change, or destroy, without touching anything. Currently expect 17 to add: 2 VNets, 4 subnets, 2 peerings, the NSG, its subnet association, the records storage account, the private endpoint, the private DNS zone, 2 DNS VNet links, and the videos storage account and its container. The resource group isn't in the count because bootstrap creates it.
-5. `terraform apply`: Terraform reads the .tf files, calls Azure's APIs through the provider, and records what it built in state. Read the plan, then type `yes` to proceed. In the portal, each VNet's Peerings page should show Connected, the records storage account's Networking page should show public network access Disabled, the private endpoint should show Approved, and the `lesson-videos` container should show access level Private.
+4. `terraform plan`: shows what Terraform will create, change, or destroy, without touching anything. Currently expect 19 to add: 2 VNets, 4 subnets, 2 peerings, the NSG, its subnet association, the records storage account, the private endpoint, the private DNS zone, 2 DNS VNet links, the videos storage account and its container, the Log Analytics workspace, and the diagnostic setting. The resource group isn't in the count because bootstrap creates it.
+5. `terraform apply`: Terraform reads the .tf files, calls Azure's APIs through the provider, and records what it built in state. Read the plan, then type `yes` to proceed. In the portal, each VNet's Peerings page should show Connected, the records storage account's Networking page should show public network access Disabled, the private endpoint should show Approved, the `lesson-videos` container should show access level Private, and the records account's blob service should list `diag-record-blob` under Diagnostic settings.
 6. `terraform destroy`: removes everything in the main stack from Azure. Run it at the end of every session. The resource group and the pipeline identity stay, because bootstrap owns them.
 7. `terraform state list`: must come back empty after destroy.
 
