@@ -68,7 +68,16 @@ resource "azurerm_role_definition" "pipeline_deployer" {
       "Microsoft.Network/privateEndpoints/privateDnsZoneGroups/delete",
       "Microsoft.Network/privateDnsZones/join/action", # predicted: join pattern, endpoint attaches to DNS zone
 
-    
+      # Log Analytics + diagnostic settings (predicted)
+      "Microsoft.OperationalInsights/workspaces/read",
+      "Microsoft.OperationalInsights/workspaces/write",
+      "Microsoft.OperationalInsights/workspaces/delete",
+
+      "Microsoft.insights/diagnosticSettings/read",
+      "Microsoft.insights/diagnosticSettings/write",
+      "Microsoft.insights/diagnosticSettings/delete"
+
+
     ]
     not_actions = []
   }
