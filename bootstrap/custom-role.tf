@@ -75,7 +75,10 @@ resource "azurerm_role_definition" "pipeline_deployer" {
 
       "Microsoft.insights/diagnosticSettings/read",
       "Microsoft.insights/diagnosticSettings/write",
-      "Microsoft.insights/diagnosticSettings/delete"
+      "Microsoft.insights/diagnosticSettings/delete",
+
+      # 403: diagnostic setting links to workspace
+      "Microsoft.OperationalInsights/workspaces/sharedKeys/action", 
 
 
     ]
