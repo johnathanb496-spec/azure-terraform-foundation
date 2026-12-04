@@ -37,9 +37,9 @@ This is a hypothetical scenario. No real student data is in this repo.
 - **CD: apply and destroy from GitHub (GitHub Actions):** two manual workflows on `main` build the full stack and tear it down, logged in as the same pipeline identity. Applied 17 and destroyed 17 on their first runs (Nov 16).
 - **Custom role for the pipeline (least privilege):** Contributor is gone. The pipeline runs on a custom role with 41 explicit actions, built by reading the 403 errors from the apply workflow. The full stack applies and destroys from GitHub with only this role (Nov 23). Now 48 actions after Log Analytics (Dec 1).
 - **Access logging for student records (Log Analytics):** a Log Analytics workspace with a 0.1 GB/day ingestion cap, and a diagnostic setting that sends the records storage account's blob read, write, and delete logs to it. Logs from the records account landed and returned rows in the workspace (Dec 1).
+- **Saved KQL query for student-records access:** `queries/storage-access-by-method.kql` answers how the records account was accessed and by what method. It returned real rows against a live deployment (Dec 4).
 
 ## Roadmap (planned, not built yet)
-- **KQL query for student-records access:** a saved query in the repo that answers how the records account was accessed and by what method. The logging it runs on is built (see [Logging](#logging-log-analytics--diagnostic-settings)).
 - **Site-to-site VPN for the two studios:** a VPN gateway in the hub, one connection per studio.
 - **Azure Firewall Basic with route tables:** studio traffic to student records is forced through one rule set and one log before it reaches the records spoke.
 
@@ -284,9 +284,9 @@ Verified (Dec 1):
 - Portal: the records account's blob service shows `diag-record-blob` sending to the workspace.
 - Destroy workflow: 19 destroyed, `terraform state list` empty.
 
-Not verified yet:
-- The daily cap in the portal (it's set in code and the apply succeeded).
-- A saved KQL query (planned).
+Verified (Dec 4):
+- Portal: the workspace's Daily cap is ON at 0.100 GB/day, matching `daily_quota_gb` in code.
+- The saved KQL query (below) returned real rows from the records account.
 
 What broke:
 - The apply workflow went green but built only the old 17 resources. It builds from `main`, and my new code was still on a branch. A green check only proves the run succeeded, not which code it ran. Fix: check the `Plan:` line before trusting green.
@@ -294,6 +294,22 @@ What broke:
 - I swapped the label and the Azure name in the workspace block. References use the label (`azurerm_log_analytics_workspace.records.id`); `name =` is only for Azure.
 
 Cost: logs from a few portal clicks are kilobytes, so a session costs pennies at most. The 0.1 GB/day cap means it can't run away. Destroyed every session.
+
+### Querying the logs (KQL)
+`queries/storage-access-by-method.kql` answers: *how was the student-records storage account accessed, and by what method?* It reads `StorageBlobLogs` from the last hour and counts requests grouped by `OperationName` and `AuthenticationType`.
+
+KQL reads like a PowerShell pipeline: start with a table, filter it with `where`, then group and count with `summarize ... by`.
+
+**How to run:** deploy the stack, generate some activity on the records account (opening its Containers page in the portal is enough), wait about 5–15 minutes for logs to arrive, then open the workspace → **Logs** → switch to **KQL mode** → paste the query → **Run**.
+
+Result (Dec 4): 29 requests in three operations (GetContainerProperties 16, ListContainers 8, GetBlobServiceProperties 5), all `TrustedAccess`, meaning the portal reaching storage through Azure's trusted path. No account-key, SAS, or anonymous access showed up in that window.
+
+The query is a saved file, not Terraform. Terraform only reads `.tf` files, so it ignores the `queries/` folder.
+
+What broke:
+- My first version grouped by `AuthenticationType` instead of adding it next to `OperationName`. It showed the method but lost which operations used it. Fix: list both columns after `by`, separated by a comma, so each row shows an operation and its method together.
+- `git add` failed with `pathspec ... did not match any files` because the `.kql` file hadn't been created and saved yet. The commit was empty and the push sent an empty branch. Fix: create the file, save it (no dot on the tab), confirm it with `Get-ChildItem`, then add.
+- I pasted the `PS C:\...>` prompt along with the commands. `PS` is PowerShell's alias for `Get-Process`, so the paste errored. Fix: copy only from the command itself.
 
 ## File layout
 - `main.tf`: resource group lookup (data source); the resource group itself is created in `bootstrap/`
@@ -304,6 +320,7 @@ Cost: logs from a few portal clicks are kilobytes, so a session costs pennies at
 - `private-endpoint.tf`: records private endpoint, blob private DNS zone, and its VNet links
 - `videos-storage.tf`: videos storage account and its private container
 - `log-analytics.tf`: Log Analytics workspace (daily cap) and the records blob diagnostic setting
+- `queries/storage-access-by-method.kql`: saved KQL query for records access (not Terraform)
 - `modules/network/`: the module (variables, VNet and subnet resources, outputs)
 - `bootstrap/`: the separate stack, applied by hand and never destroyed: remote-state storage, the resource group, the pipeline identity with its role assignments, the pipeline's custom role (`custom-role.tf`), and my user's state access
 - `.github/workflows/terraform.yml`: the pull request check workflow
