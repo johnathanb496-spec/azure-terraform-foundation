@@ -38,6 +38,7 @@ This is a hypothetical scenario. No real student data is in this repo.
 - **Custom role for the pipeline (least privilege):** Contributor is gone. The pipeline runs on a custom role with 41 explicit actions, built by reading the 403 errors from the apply workflow. The full stack applies and destroys from GitHub with only this role (Nov 23). Now 48 actions after Log Analytics (Dec 1).
 - **Access logging for student records (Log Analytics):** a Log Analytics workspace with a 0.1 GB/day ingestion cap, and a diagnostic setting that sends the records storage account's blob read, write, and delete logs to it. Logs from the records account landed and returned rows in the workspace (Dec 1).
 - **Saved KQL query for student-records access:** `queries/storage-access-by-method.kql` answers how the records account was accessed and by what method. It returned real rows against a live deployment (Dec 4).
+- **Built-in roles for the pipeline:** Network Contributor, Storage Account Contributor, and Log Analytics Contributor on the one resource group, added next to the custom role because every new resource type cost a round of 403s. Applied from bootstrap (Dec 10). Not yet proven by a pipeline run; the custom role stays assigned until it is.
 
 ## Roadmap (planned, not built yet)
 - **Site-to-site VPN for the two studios:** a VPN gateway in the hub, one connection per studio.
@@ -150,7 +151,7 @@ Cost: an empty Standard/LRS account costs pennies per session.
 
 - **App registration and service principal:** the identity itself, in Entra ID. Roles are assigned to the service principal, not the app registration.
 - **Two federated credentials:** trust rules that accept GitHub's token only for this repo, one for pull requests and one for the main branch. Login uses OIDC: GitHub issues a short-lived signed token, so no password or client secret is stored anywhere. The subjects use GitHub's ID-based format (`repo:<owner>@<owner-id>/<repo>@<repo-id>:...`), so a renamed or re-created repo with the same name can't match.
-- **Pipeline role assignments:** a custom role (`tf-pipeline-deployer`) on `rg-networking-dev-southcentralus` only (see [Custom role for the pipeline](#custom-role-for-the-pipeline-least-privilege)), and Storage Blob Data Contributor on the remote-state storage account. Until Nov 17 this was Contributor on the resource group.
+- **Pipeline role assignments:** three built-in roles (Network Contributor, Storage Account Contributor, Log Analytics Contributor) and a custom role (`tf-pipeline-deployer`), all on `rg-networking-dev-southcentralus` only (see [Custom role for the pipeline](#custom-role-for-the-pipeline-least-privilege) and [Pipeline permissions: built-in roles](#pipeline-permissions-built-in-roles)), and Storage Blob Data Contributor on the remote-state storage account. Until Nov 17 this was Contributor on the resource group. The custom role comes off once a pipeline run proves the built-in roles cover the stack.
 - **My user's state access:** Storage Blob Data Contributor on the remote-state storage account for whoever runs bootstrap (`data.azurerm_client_config.current`). The backend uses Entra auth, and Owner alone doesn't include reading blob data.
 - **Resource group moved to bootstrap:** the main stack now reads it with a data source (`data.azurerm_resource_group.lab`) instead of creating it.
 - **Provider registration off in the main stack:** `resource_provider_registrations = "none"`, because an identity scoped to one resource group can't register resource providers across the subscription.
@@ -160,6 +161,8 @@ Cost: an empty Standard/LRS account costs pennies per session.
 **Why does the identity live in bootstrap?** The identity and its trust rules have to be created, and its access set up, before the pipeline can operate within its parameters. It can't create its own login or permissions. The resource group lives in bootstrap too, because it's the room that has to exist before anything else. If the main stack owned the identity and I ran destroy, it would wipe everything, including the identity and the RG.
 
 The client ID, tenant ID, and subscription ID are stored as GitHub repository secrets, never in code. They're secrets rather than plain variables because this repo is public, and secrets are masked in workflow logs.
+
+**How a run gets in:** GitHub never holds any Azure permissions. Each workflow reads the three IDs from secrets and hands them to Terraform as `ARM_*` environment variables, with `ARM_USE_OIDC: true`. The runner (a temporary machine GitHub starts for each run) gets a signed token from GitHub saying which repo and branch it came from. Entra ID matches that token against a federated credential and logs the runner in as the service principal. That's authentication. ARM then checks the service principal's role assignments on every request. That's authorization. Logging in decides who the runner is; the role assignments decide what it can touch.
 
 Verified:
 - Bootstrap applied 7 resources (Nov 12). The resource group shows Succeeded, and Contributor was assigned on it (replaced by the custom role on Nov 17).
@@ -179,7 +182,7 @@ What broke:
 Cost: $0. App registrations, service principals, role assignments, and an empty resource group are free.
 
 ### CI: pull request checks (GitHub Actions + OIDC)
-`.github/workflows/terraform.yml` runs on every pull request into `main`: `terraform fmt -check`, `init`, `validate`, and `plan`, on a GitHub-hosted runner. The runner logs into Azure with OIDC, so there is no client secret anywhere. The pipeline identity can only touch one resource group (custom role) and the state storage (Storage Blob Data Contributor).
+`.github/workflows/terraform.yml` runs on every pull request into `main`: `terraform fmt -check`, `init`, `validate`, and `plan`, on a GitHub-hosted runner. The runner logs into Azure with OIDC, so there is no client secret anywhere. The pipeline identity can only touch one resource group (built-in roles plus the custom role) and the state storage (Storage Blob Data Contributor).
 
 **How to use:** open a PR. The check runs automatically, and the plan output is in the job log. Nothing deploys from a PR. CI only checks the main stack; changes in `bootstrap/` are planned and applied locally.
 
@@ -200,7 +203,7 @@ Two manual workflows run from the Actions tab (**Run workflow**, `main` branch):
 - **terraform-apply** (`.github/workflows/terraform-apply.yml`): `init` → `plan` saved to a file (`tfplan`) → `apply` that saved plan.
 - **terraform-destroy** (`.github/workflows/terraform-destroy.yml`): `init` → `plan -destroy` saved to `tfplan` → `apply` that saved plan.
 
-Both log in with OIDC through the main-branch federated credential. OIDC is the login, the service principal is the identity, and its custom role on `rg-networking-dev-southcentralus` decides what it can touch. The resource group is managed in `bootstrap/` and only looked up here, which is why a full plan shows 19 resources, not 20.
+Both log in with OIDC through the main-branch federated credential. OIDC is the login, the service principal is the identity, and its role assignments on `rg-networking-dev-southcentralus` decide what it can touch. The resource group is managed in `bootstrap/` and only looked up here, which is why a full plan shows 19 resources, not 20.
 
 The apply workflow always builds from `main`. Code on a branch isn't deployed until it's merged, even if the run is started from that branch.
 
@@ -223,6 +226,8 @@ Cost: the stack was up about 15 minutes, pennies. The VPN gateway and firewall s
 
 ### Custom role for the pipeline (least privilege)
 `bootstrap/custom-role.tf` replaces Contributor on the resource group with a custom role and gives it to the pipeline.
+
+**Status (Dec 10):** being replaced by built-in roles (see [Pipeline permissions: built-in roles](#pipeline-permissions-built-in-roles)). It stays assigned until a pipeline run proves the built-in roles cover the stack on their own.
 
 - **Role definition** (`azurerm_role_definition.pipeline_deployer`): what the role allows. Named `tf-pipeline-deployer`, 48 explicit actions (41 on Nov 23, 7 added for Log Analytics on Dec 1), no wildcards, and assignable only on `rg-networking-dev-southcentralus`.
 - **Role assignment** (`azurerm_role_assignment.pipeline_deployer`): who gets it and where. The pipeline's service principal, on that one resource group.
@@ -269,6 +274,34 @@ What broke:
 
 Cost: role definitions and assignments are free. Each failed run left part of the stack deployed until the destroy, which cost pennies.
 
+### Pipeline permissions: built-in roles
+`bootstrap/role-assignments.tf` gives the pipeline's service principal three built-in roles, all scoped to `rg-networking-dev-southcentralus`:
+
+| Role | Covers in this stack |
+|---|---|
+| Network Contributor | VNets, subnets, peerings, the NSG, the private endpoint, the private DNS zone and its links, and the planned VPN gateway |
+| Storage Account Contributor | the records and videos storage accounts and the `lesson-videos` container |
+| Log Analytics Contributor | the Log Analytics workspace and the diagnostic setting |
+
+**Why built-in roles instead of growing the custom role?** The custom role cost a round of 403s for every new resource type, and the VPN build alone adds four (gateway, public IP, local network gateway, connection). The resource group scope is what limits the blast radius, and that doesn't change: the pipeline still can't touch anything outside the one resource group, including the state storage.
+
+**The tradeoff:** the built-in roles allow more inside the resource group than this stack uses. Network Contributor can create any network resource there, including a VPN gateway, so the role no longer stops an expensive resource from being built. That job now falls on expensive resources being off by default behind variables, plus the budget alerts. Log Analytics Contributor also includes reading storage account keys, which the custom role already needed for the provider's checks.
+
+**How it was applied:** bootstrap is applied from my laptop, never by the pipeline, because the pipeline can't grant itself permissions. Merging the change to `main` changes nothing in Azure. The custom role stayed in place, so the plan only added.
+
+Verified (Dec 10):
+- Bootstrap plan: `3 to add, 0 to change, 0 to destroy`.
+- Bootstrap apply: `Apply complete! Resources: 3 added, 0 changed, 0 destroyed.`
+
+Not verified yet:
+- No pipeline run under the built-in roles yet. Permissions add up, so while the custom role is still assigned, a green run doesn't prove the built-in roles cover the stack on their own. The proof is removing the custom role in its own change (the bootstrap plan should show only the role definition and its assignment to destroy), then a full apply and destroy from GitHub. The VPN build needs actions the custom role doesn't have, so it's the first real test of Network Contributor.
+
+What broke:
+- `git diff` before commit showed a change to `README.md` I didn't mean to make (a typo saved by accident). Fix: `git restore README.md`, then `git --no-pager diff` again until only the intended file showed.
+- I started to commit on an old branch (`docs/readme-kql`). Fix: `git status` first, then `git switch main`, `git pull`, and a new branch.
+
+Cost: $0. Role assignments are free.
+
 ### Logging: Log Analytics + diagnostic settings
 `log-analytics.tf` creates two things:
 
@@ -277,7 +310,7 @@ Cost: role definitions and assignments are free. Each failed run left part of th
 
 **Why:** the school has to be able to show who accessed student records and how. Every read, write, and delete on the records blob service is recorded, including the method used (`AuthenticationType`).
 
-**Pipeline permissions:** I kept the custom role and predicted the new actions from the docs instead of switching to the built-in Log Analytics Contributor, which also grants things the pipeline doesn't need, like reading storage account keys. 6 predicted actions (workspace and diagnostic setting read/write/delete) plus 1 linked action named by a 403 got the apply green on the second run.
+**Pipeline permissions:** I kept the custom role and predicted the new actions from the docs instead of switching to the built-in Log Analytics Contributor, which also grants things the pipeline doesn't need, like reading storage account keys. 6 predicted actions (workspace and diagnostic setting read/write/delete) plus 1 linked action named by a 403 got the apply green on the second run. (On Dec 10 the pipeline moved to built-in roles after all, including Log Analytics Contributor; see [Pipeline permissions: built-in roles](#pipeline-permissions-built-in-roles).)
 
 Verified (Dec 1):
 - `StorageBlobLogs | take 10` in the workspace returned real rows from the records account (`ListContainers`, `GetContainerProperties`, `GetBlobServiceProperties`) about 10 minutes after I opened the account in the portal.
@@ -322,7 +355,7 @@ What broke:
 - `log-analytics.tf`: Log Analytics workspace (daily cap) and the records blob diagnostic setting
 - `queries/storage-access-by-method.kql`: saved KQL query for records access (not Terraform)
 - `modules/network/`: the module (variables, VNet and subnet resources, outputs)
-- `bootstrap/`: the separate stack, applied by hand and never destroyed: remote-state storage, the resource group, the pipeline identity with its role assignments, the pipeline's custom role (`custom-role.tf`), and my user's state access
+- `bootstrap/`: the separate stack, applied by hand and never destroyed: remote-state storage, the resource group, the pipeline identity with its role assignments (built-in roles and state access in `role-assignments.tf`), the pipeline's custom role (`custom-role.tf`), and my user's state access
 - `.github/workflows/terraform.yml`: the pull request check workflow
 - `.github/workflows/terraform-apply.yml` and `terraform-destroy.yml`: manual deploy and teardown from `main`
 - `outputs.tf`, `variables.tf`, `providers.tf`, `versions.tf`
@@ -343,7 +376,7 @@ Later: route tables will use these IDs. The peerings and the private endpoint re
 
 Prerequisites: Terraform (from HashiCorp's website), Azure CLI, an active Azure subscription. Run `az login` once before starting.
 
-1. **Bootstrap first (once):** `cd bootstrap`, then `terraform init` and `terraform apply`. This creates the remote-state storage, the resource group, the pipeline identity with its custom role, and your own Storage Blob Data Contributor role on the state account. Bootstrap keeps local state (ignored by git) and is never destroyed. Then `cd ..` for the main stack.
+1. **Bootstrap first (once):** `cd bootstrap`, then `terraform init` and `terraform apply`. This creates the remote-state storage, the resource group, the pipeline identity with its roles (built-in and custom), and your own Storage Blob Data Contributor role on the state account. Bootstrap keeps local state (ignored by git) and is never destroyed. Then `cd ..` for the main stack.
 2. `terraform init`: downloads the Azure provider and the module, and connects to remote state using your Entra login (not the storage key). Run once after cloning. If the backend block changes, run `terraform init -reconfigure`. A new role can take a few minutes to take effect, so a 403 right after bootstrap usually means wait and retry.
 3. `terraform validate`: checks the configuration for syntax and internal errors. It doesn't contact Azure.
 4. `terraform plan`: shows what Terraform will create, change, or destroy, without touching anything. Currently expect 19 to add: 2 VNets, 4 subnets, 2 peerings, the NSG, its subnet association, the records storage account, the private endpoint, the private DNS zone, 2 DNS VNet links, the videos storage account and its container, the Log Analytics workspace, and the diagnostic setting. The resource group isn't in the count because bootstrap creates it.
@@ -355,12 +388,12 @@ No portal steps are required.
 
 **From GitHub instead of the terminal** (after bootstrap): Actions tab → **terraform-apply** → **Run workflow** on `main`. To tear down: **terraform-destroy** → **Run workflow**. Then run `terraform state list` locally; it must come back empty.
 
-**Changing the pipeline's permissions:** edit `bootstrap/custom-role.tf`, run `terraform plan` in `bootstrap/` (it must show 0 to destroy), `terraform apply`, wait about 10 minutes, then run the workflow.
+**Changing the pipeline's permissions:** edit `bootstrap/role-assignments.tf` (built-in roles) or `bootstrap/custom-role.tf`, run `git diff`, then `terraform plan` in `bootstrap/` (it must show 0 to destroy unless you're deliberately removing a role), `terraform apply`, wait about 10 minutes, then run the workflow. To see the result in the portal: the resource group → **Access control (IAM)** → **Role assignments**.
 
 ## What I'd change at scale
 
 - **Student sign-in with MFA:** Left out because it's application-layer authentication. It belongs to the student portal, not to the infrastructure or the CI/CD pipeline. It comes in when the portal gets built.
 - **Azure Firewall Premium:** The design uses Firewall Basic, which filters and logs traffic but doesn't inspect inside encrypted connections. Premium adds intrusion detection and TLS inspection at roughly $1,278/month. It comes in if an audit or contract requires inspecting encrypted traffic.
 - **Multiple environments (dev, staging, prod):** Left out because a second copy doubles the infrastructure to run and maintain. It comes in once real students depend on the system and a broken change would cost the school. The network module is built to be called more than once, so the same code can deploy each environment with different variable values.
-- **Pipeline permissions:** I built the custom role from 403s to learn exactly what Terraform touches. At scale, I'd give each environment its own pipeline identity, use narrower built-in roles (such as Network Contributor and Storage Account Contributor) on that environment's resource groups, and use Azure Policy to block what no pipeline should do. The pull request check would get a read-only identity, since it only plans. A hand-built custom role costs a round of 403s for every new resource type, and that upkeep grows with the team.
+- **Pipeline permissions:** I first built a custom role from 403s to learn exactly what Terraform touches, then moved the pipeline to built-in roles (Network Contributor, Storage Account Contributor, Log Analytics Contributor) scoped to the lab resource group, because every new resource type cost a round of 403s. At scale, I'd give each environment its own pipeline identity, keep built-in roles scoped to that environment's resource groups, use Azure Policy to block what no pipeline should do (such as expensive SKUs), and give the pull request check a read-only identity, since it only plans.
 - **Folder layout:** This repo keeps the module and the stacks together. At scale, modules would live in their own repo with version tags, and the deployed stacks would live in a separate repo, one folder and one state file per layer: bootstrap (identity and state), then platform (hub network, firewall, VPN), then workloads (each app's storage and endpoints). A change to one layer can't accidentally plan a change to another.
