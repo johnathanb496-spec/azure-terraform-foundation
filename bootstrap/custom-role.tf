@@ -12,8 +12,8 @@ resource "azurerm_role_definition" "pipeline_deployer" {
       "Microsoft.Network/virtualNetworks/read",
       "Microsoft.Network/virtualNetworks/write",
       "Microsoft.Network/virtualNetworks/delete",
-      "Microsoft.Network/virtualNetworks/join/action",         # 403: DNS zone link attaches to a VNet
-      "Microsoft.Network/virtualNetworks/peer/action",         # 403: peering needs permission on the remote VNet
+      "Microsoft.Network/virtualNetworks/join/action", # 403: DNS zone link attaches to a VNet
+      "Microsoft.Network/virtualNetworks/peer/action", # 403: peering needs permission on the remote VNet
 
       # Subnets: create/read/delete, plus attach to them
       "Microsoft.Network/virtualNetworks/subnets/read",
@@ -30,13 +30,13 @@ resource "azurerm_role_definition" "pipeline_deployer" {
       "Microsoft.Network/networkSecurityGroups/read",
       "Microsoft.Network/networkSecurityGroups/write",
       "Microsoft.Network/networkSecurityGroups/delete",
-      "Microsoft.Network/networkSecurityGroups/join/action",   # 403: attaching an NSG to a subnet "joins" it
+      "Microsoft.Network/networkSecurityGroups/join/action", # 403: attaching an NSG to a subnet "joins" it
 
       # Private DNS zones
       "Microsoft.Network/privateDnsZones/read",
       "Microsoft.Network/privateDnsZones/write",
       "Microsoft.Network/privateDnsZones/delete",
-      "Microsoft.Network/privateDnsZones/SOA/read",            # 403: provider reads the zone's SOA record after creating it
+      "Microsoft.Network/privateDnsZones/SOA/read", # 403: provider reads the zone's SOA record after creating it
 
       # Private DNS zone links to VNets
       "Microsoft.Network/privateDnsZones/virtualNetworkLinks/read",
@@ -53,9 +53,9 @@ resource "azurerm_role_definition" "pipeline_deployer" {
       "Microsoft.Storage/storageAccounts/read",
       "Microsoft.Storage/storageAccounts/write",
       "Microsoft.Storage/storageAccounts/delete",
-      "Microsoft.Storage/storageAccounts/listKeys/action",     # 403: provider fetches the key to check blob service (replace later with storage_use_azuread)
-      "Microsoft.Storage/storageAccounts/blobServices/read",   # 403: provider checks the blob service is ready
-      "Microsoft.Storage/storageAccounts/fileServices/read",   # 403: provider checks the file service is ready
+      "Microsoft.Storage/storageAccounts/listKeys/action",   # 403: provider fetches the key to check blob service (replace later with storage_use_azuread)
+      "Microsoft.Storage/storageAccounts/blobServices/read", # 403: provider checks the blob service is ready
+      "Microsoft.Storage/storageAccounts/fileServices/read", # 403: provider checks the file service is ready
 
       # Blob containers (403 on read showed this type was missing from the seed; added full read/write/delete)
       "Microsoft.Storage/storageAccounts/blobServices/containers/read",
@@ -78,7 +78,7 @@ resource "azurerm_role_definition" "pipeline_deployer" {
       "Microsoft.insights/diagnosticSettings/delete",
 
       # 403: diagnostic setting links to workspace
-      "Microsoft.OperationalInsights/workspaces/sharedKeys/action", 
+      "Microsoft.OperationalInsights/workspaces/sharedKeys/action",
 
 
     ]
