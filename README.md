@@ -39,6 +39,7 @@ This is a hypothetical scenario. No real student data is in this repo.
 - **Access logging for student records (Log Analytics):** a Log Analytics workspace with a 0.1 GB/day ingestion cap, and a diagnostic setting that sends the records storage account's blob read, write, and delete logs to it. Logs from the records account landed and returned rows in the workspace (Dec 1).
 - **Saved KQL query for student-records access:** `queries/storage-access-by-method.kql` answers how the records account was accessed and by what method. It returned real rows against a live deployment (Dec 4).
 - **Built-in roles for the pipeline:** Network Contributor, Storage Account Contributor, and Log Analytics Contributor on the one resource group, added next to the custom role because every new resource type cost a round of 403s. Applied from bootstrap (Dec 10). Not yet proven by a pipeline run; the custom role stays assigned until it is.
+- **Pinned Terraform tooling (supply chain):** after HashiCorp's CI breach, all three workflows pin `setup-terraform` to a commit and Terraform to 1.16.5, and providers stay on the lock file committed before the breach (Dec 11).
 
 ## Roadmap (planned, not built yet)
 - **Site-to-site VPN for the two studios:** a VPN gateway in the hub, one connection per studio.
@@ -216,13 +217,34 @@ Verified (Nov 16, still on Contributor):
 - `terraform state list` on my laptop showed the same resources (17, plus the resource group lookup), so the laptop and the pipeline share one remote state.
 - terraform-destroy: `Apply complete! Resources: 0 added, 0 changed, 17 destroyed.`
 - `terraform state list` came back empty afterward.
-- The PR check runs on `actions/checkout@v5` and `hashicorp/setup-terraform@v4` (Node 24), replacing versions that raised a Node 20 deprecation warning.
+- The PR check runs on `actions/checkout@v5` and `hashicorp/setup-terraform@v4` (Node 24), replacing versions that raised a Node 20 deprecation warning. (`setup-terraform` is now pinned to a commit; see [Supply-chain pinning](#supply-chain-pinning-hashicorp-ci-breach-dec-2026).)
 
 What broke:
 - My first destroy workflow was a copy of the apply workflow with only the name changed. Running it would have built the stack instead of tearing it down. Fix: `terraform plan -destroy`. Caught in review before it was committed.
 - Review also caught secret names written as `secrets.ARM_*` instead of `secrets.AZURE_*`, and `env:` and `jobs:` indented under `permissions:`.
 
 Cost: the stack was up about 15 minutes, pennies. The VPN gateway and firewall stay off by default.
+
+### Supply-chain pinning (HashiCorp CI breach, Dec 2026)
+On Dec 5, 2026, attackers used two compromised HashiCorp bot accounts to push credential-stealing workflows into 12 HashiCorp repos, including `terraform-provider-azurerm` (HashiCorp bulletin HCSEC-2026-64). HashiCorp paused releases while it rotates credentials. Until that's confirmed, this pipeline shouldn't pull anything new from HashiCorp.
+
+- **`setup-terraform` pinned to a commit:** all three workflows use `hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e` (v4.0.1) instead of `@v4`. A tag can be moved to point at different code. A commit SHA can't.
+- **Terraform pinned to 1.16.5:** it was `~1.16`, which pulled the newest 1.16.x patch on every run.
+- **Providers held by the lock file:** `.terraform.lock.hcl` pins azurerm 4.81.0 and was last committed Nov 12, before the breach. `terraform init` checks every provider download against the checksums in it.
+
+Upgrades happen on purpose, on a branch: `terraform init -upgrade`, then `git diff .terraform.lock.hcl` before merging.
+
+Verified (Dec 11):
+- Both lock files last committed Nov 12 (`git log -1 --format=%cd -- .terraform.lock.hcl bootstrap/.terraform.lock.hcl`).
+- Azure Activity Log, last 7 days: no actions by the pipeline identity, and no callers besides me.
+- No HCP Terraform account, so nothing to rotate there.
+- PR #38 check green with the pinned versions.
+
+What broke:
+- I first added `terraform init -lockfile=readonly`. `validate` failed: `the cached package for registry.terraform.io/hashicorp/azurerm 4.81.0 ... does not match any of the checksums recorded in the dependency lock file`. The lock file was generated on Windows, so it had zip checksums (`zh:`) for every platform but an unpacked-files checksum (`h1:`) only for Windows. Before, the Linux runner added its own `h1:` to its copy on each run; readonly blocked that. Fix: dropped readonly. Init still rejects any download that doesn't match the `zh:` checksums.
+- My first Activity Log check (`--start-time`) came back empty for everyone, including me, even though my own bootstrap change on Dec 10 should have shown up. An empty result would have looked like proof that nothing happened. Fix: `--offset 7d` showed my activity, so the empty result for the pipeline could be trusted. An empty result only means something once the query can see an event I know happened.
+
+Cost: $0.
 
 ### Custom role for the pipeline (least privilege)
 `bootstrap/custom-role.tf` replaces Contributor on the resource group with a custom role and gives it to the pipeline.
